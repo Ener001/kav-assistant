@@ -85,10 +85,37 @@ def app_window(app_id: str) -> int:
     return found[0] if found else 0
 
 
+def program_window(path: str) -> int:
+    """The open window of exactly this program file (0 = none); a shortcut counts as the program it starts."""
+    if path.lower().endswith(".lnk"):
+        try:
+            import win32com.client
+            link = win32com.client.Dispatch("WScript.Shell").CreateShortcut(path)
+            path = "" if link.Arguments.strip() else link.TargetPath       # with arguments it may open something else
+        except Exception:
+            return 0
+    if not path.lower().endswith(".exe"):
+        return 0
+    want, found = os.path.normcase(os.path.normpath(path)), []
+
+    def check(hwnd, _):
+        if found or not win32gui.IsWindowVisible(hwnd) or not win32gui.GetWindowText(hwnd) or win32gui.GetWindow(hwnd, win32con.GW_OWNER):
+            return
+        try:
+            exe = psutil.Process(win32process.GetWindowThreadProcessId(hwnd)[1]).exe()
+        except Exception:
+            return
+        if os.path.normcase(os.path.normpath(exe)) == want:
+            found.append(hwnd)
+    win32gui.EnumWindows(check, None)
+    return found[0] if found else 0
+
+
 def open_or_show(target: str):
-    """Open an app; if it's already open, bring its window to the front instead (also from the taskbar)."""
+    """Open an app, file or folder; if the app is already open, bring its window to the front (also from the taskbar)."""
     prefix = "shell:AppsFolder\\"
-    hwnd = app_window(target[len(prefix):]) if target.startswith(prefix) else 0
+    path = os.path.isabs(target) and "://" not in target
+    hwnd = app_window(target[len(prefix):]) if target.startswith(prefix) else program_window(target) if path else 0
     if hwnd:
         try:
             if win32gui.IsIconic(hwnd):
@@ -97,7 +124,10 @@ def open_or_show(target: str):
             return
         except Exception:                                # Windows didn't allow it: starting it shows it as well
             pass
-    os.startfile(target)
+    if path and target.lower().endswith(".exe"):
+        os.startfile(target, cwd=os.path.dirname(target))    # many games only start from their own folder
+    else:
+        os.startfile(target)
 
 
 def _launch(target: str):

@@ -1,14 +1,17 @@
 """The dashboard, the command box, the menu entries and picking the right app (nothing is shown on the screen)."""
 import datetime as dt
+import os
+import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from PySide6.QtCore import QPoint, QSettings
 from PySide6.QtWidgets import QApplication
 
-from kav.tools import desktop
-from kav.ui import dashboard
+from kav.tools import desktop, load_builtin_tools
+from kav.ui import dashboard, widgets
 
 app = QApplication.instance() or QApplication([])
 
@@ -64,6 +67,51 @@ class Apps(unittest.TestCase):
             names = desktop.apps_by_name()
         self.assertEqual(names["music"]["AppID"], "C:\\Music\\Music.exe")
         self.assertIn("web", names)
+
+
+class Paths(unittest.TestCase):
+    """Explorer's "Copy as path" pasted as a widget."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="kav test "))                # with a space, like most real ones
+        (self.dir / "İş notları.txt").write_text("x", encoding="utf-8")
+
+    def test_what_is_pasted(self):
+        self.assertEqual(widgets.split_paths('"C:\\a b\\x.exe"'), ["C:\\a b\\x.exe"])
+        self.assertEqual(widgets.split_paths('"C:\\a.exe"\r\n"D:\\b c.lnk"'), ["C:\\a.exe", "D:\\b c.lnk"])
+        self.assertEqual(widgets.split_paths('"C:\\a.exe" "D:\\b.lnk"'), ["C:\\a.exe", "D:\\b.lnk"])
+        self.assertEqual(widgets.split_paths("WhatsApp"), ["WhatsApp"])
+        for yes in ('"C:\\x"', "d:/games", "%APPDATA%\\x", "\\\\pc\\share", "file:///C:/x.txt"):
+            self.assertTrue(widgets.is_path(yes), yes)
+        for no in ("WhatsApp", "youtube.com", "https://a.b/c", "C: drive", ""):
+            self.assertFalse(widgets.is_path(no), no)
+
+    def test_file_folder_program_and_missing(self):
+        f = self.dir / "İş notları.txt"
+        self.assertEqual(widgets.find_app(f'"{f}"'), {"name": "İş notları", "target": str(f)})
+        self.assertEqual(widgets.find_app(f.as_uri())["target"], str(f))
+        self.assertEqual(widgets.find_app(str(self.dir))["name"], self.dir.name)
+        self.assertEqual(widgets.find_app(r"%SystemRoot%\System32\notepad.exe")["target"].lower(),
+                         os.path.expandvars(r"%SystemRoot%\System32\notepad.exe").lower())
+        self.assertIsNone(widgets.find_app(str(self.dir / "gone.exe")))
+
+    def test_opening(self):
+        exe = str(self.dir / "game.exe")
+        with mock.patch.object(desktop.os, "startfile") as start, mock.patch.object(desktop, "program_window", lambda _p: 0):
+            desktop.open_or_show(exe)
+            start.assert_called_once_with(exe, cwd=str(self.dir))
+        gui = mock.Mock(IsIconic=lambda _h: True)
+        with mock.patch.object(desktop.os, "startfile") as start, mock.patch.object(desktop, "program_window", lambda _p: 7), \
+                mock.patch.object(desktop, "win32gui", gui):
+            desktop.open_or_show(exe)
+            start.assert_not_called()
+            gui.SetForegroundWindow.assert_called_once_with(7)
+
+    def test_by_voice_only_program_files_ask(self):
+        risk = load_builtin_tools().tools["hud_widget"].risk
+        self.assertEqual(risk({"action": "add", "kind": "app", "name": '"C:\\x\\a.exe"'}, None), "confirm")
+        for name in ("Spotify", "youtube.com", "C:\\x\\notes.pdf"):
+            self.assertEqual(risk({"action": "add", "kind": "app", "name": name}, None), "allow")
 
 
 class Menu(unittest.TestCase):

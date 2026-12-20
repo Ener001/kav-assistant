@@ -156,6 +156,16 @@ async def hud_tool(ctx, on: bool, arrange: bool = False):
     return "HUD panels " + ("shown." if on else "hidden.")
 
 
+def _widget_risk(args, _ctx) -> str:
+    """An icon that starts a program file is asked first, like open_path; names and websites aren't."""
+    from pathlib import Path
+
+    from .tools.desktop import _EXEC_EXT
+    from .ui.widgets import is_path
+    name = str(args.get("name") or "").strip().strip('"')
+    return "confirm" if args.get("action") == "add" and is_path(name) and Path(name).suffix.lower() in _EXEC_EXT else "allow"
+
+
 async def hud_widget_tool(ctx, action: str, kind: str = "", name: str = "", text: str = "", date: str = "",
                           corner: str = "top-left", size: str = "medium"):
     """Add / remove the small HUD widgets (ui/widgets.py)."""
@@ -179,7 +189,8 @@ async def hud_widget_tool(ctx, action: str, kind: str = "", name: str = "", text
     if kind == "app":
         app = await asyncio.to_thread(find_app, name) if name.strip() else None
         if app is None:
-            raise ToolError(f"No app or website called {name!r} found. Use the name in the Start menu or a web address.")
+            raise ToolError(f"No app or website called {name!r} found. Use the name in the Start menu, a web address "
+                            "or a full path.")
         req.update(app)
     elif kind == "note":
         if not text.strip():
@@ -231,11 +242,13 @@ def _register():
         {"action": {"type": "string", "enum": ["add", "remove", "list"]},
          "kind": {"type": "string", "enum": ["app", "clock", "weather", "battery", "system", "network", "disk", "media",
                                              "messages", "agenda", "lists", "talk", "note", "countdown"]},
-         "name": {"type": "string", "description": "kind app: the app's name or a web address"},
+         "name": {"type": "string", "description": "kind app: the app's name, a web address, or the full path of a "
+                                                    "program, shortcut, folder or file"},
          "text": {"type": "string"}, "date": {"type": "string", "description": "YYYY-MM-DD or YYYY-MM-DD HH:MM"},
          "corner": {"type": "string", "enum": ["top-left", "top-right", "bottom-left", "bottom-right", "top", "bottom",
                                                "left", "right"]},
-         "size": {"type": "string", "enum": ["small", "medium", "large"]}}, ["action"])(hud_widget_tool)
+         "size": {"type": "string", "enum": ["small", "medium", "large"]}}, ["action"],
+        risk=_widget_risk, describe=lambda a: f"HUD widget: {a.get('name', '')}")(hud_widget_tool)
     registry.tool("hud", "Show or hide the HUD info panels on the screen edge (clock, weather, schedule, calls, "
                          "tasks, system). arrange=true: let the user move the panels with the mouse (when they're in the way).",
                   {"on": {"type": "boolean"}, "arrange": {"type": "boolean"}}, ["on"])(hud_tool)

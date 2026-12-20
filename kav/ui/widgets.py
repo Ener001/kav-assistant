@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
 import urllib.parse
 from datetime import date, datetime
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPixmap, QPolygonF
@@ -58,10 +60,52 @@ def parse_date(text: str) -> datetime | None:
     return None
 
 
+_PATH = re.compile(r"""^(?:[a-z]:[\\/]|\\\\[^\\]|%\w+%|~[\\/]|file:///)""", re.I)
+
+
+def split_paths(text: str) -> list[str]:
+    """What was pasted, one entry each: Explorer's "Copy as path" puts every path in quotes, several files on several lines."""
+    text = text.strip()
+    quoted = re.findall(r'"([^"]+)"', text)
+    if quoted and not re.sub(r'"[^"]+"', "", text).strip():
+        return [q.strip() for q in quoted]
+    return [x.strip().strip('"') for x in text.splitlines() if x.strip().strip('"')]
+
+
+def is_path(text: str) -> bool:
+    return bool(_PATH.match(text.strip().strip('"')))
+
+
+def from_path(text: str) -> dict | None:
+    """A program, shortcut, folder or any file by its path: {"name", "target"}, or None if it isn't there."""
+    text = text.strip().strip('"')
+    if text.lower().startswith("file:///"):
+        text = urllib.parse.unquote(text[8:])
+    p = Path(os.path.expandvars(os.path.expanduser(text)))
+    try:
+        if not p.is_absolute() or not p.exists():
+            return None
+    except OSError:
+        return None
+    name = p.stem if p.is_file() else p.name or str(p)
+    if p.suffix.lower() == ".exe":                           # "Code.exe" calls itself "Visual Studio Code"
+        try:
+            import win32api
+            lang, page = win32api.GetFileVersionInfo(str(p), "\\VarFileInfo\\Translation")[0]
+            own = win32api.GetFileVersionInfo(str(p), f"\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription")
+            if own and 0 < len(own.strip()) <= 40:
+                name = own.strip()
+        except Exception:
+            log.debug("no name in %s", p, exc_info=True)
+    return {"name": name, "target": str(p)}
+
+
 def find_app(name: str) -> dict | None:
-    """What an icon opens: {"name", "target"}. A web address, or an app from the Start menu. None = not found."""
+    """What an icon opens: {"name", "target"}. A path, a web address, or an app from the Start menu. None = not found."""
     import difflib
     name = name.strip()
+    if is_path(name):
+        return from_path(name)
     if re.match(r"^https?://", name, re.I) or re.match(r"^[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?$", name, re.I):
         url = name if "://" in name else "https://" + name
         host = (urllib.parse.urlparse(url).hostname or url).removeprefix("www.")
@@ -152,7 +196,7 @@ class Widget(Layer):
     # ---- icon
     def _load_icon(self):
         target = self.spec.get("target", "")
-        if target.startswith("shell:"):
+        if target.startswith("shell:") or is_path(target):
             img = app_icon(target)
             if img is not None:
                 self.icon = QPixmap.fromImage(img)
@@ -605,11 +649,12 @@ class Board(QObject):
     def add_app(self, name: str, corner: str = "top-left"):
         """From the menu: looking through the Start menu takes a second, so not on the GUI thread."""
         def go():
-            app = find_app(name)
-            if app is None:
-                self.hud.orch.bus.notify.emit("HUD", self.L(f"“{name}” bulunamadı.", f"Couldn't find “{name}”."))
-            else:
-                self.do.emit({"action": "add", "kind": "app", "corner": corner, **app})
+            for one in split_paths(name)[:12]:
+                app = find_app(one)
+                if app is None:
+                    self.hud.orch.bus.notify.emit("HUD", self.L(f"“{one}” bulunamadı.", f"Couldn't find “{one}”."))
+                else:
+                    self.do.emit({"action": "add", "kind": "app", "corner": corner, **app})
         threading.Thread(target=go, daemon=True).start()
 
     # ---- shown with the HUD, fed once a second

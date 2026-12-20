@@ -185,14 +185,20 @@ def main():
         on_hud(True)
         board.add(kind, **extra)
 
-    def ask(title: str, label: str) -> str:
+    def ask(title: str, label: str, filled: str = "") -> str:
         from PySide6.QtWidgets import QInputDialog
-        text, ok = QInputDialog.getText(None, title, label)
+        text, ok = QInputDialog.getText(None, title, label, text=filled)
         return text.strip() if ok else ""
 
     def add_app_icon():
-        name = ask(W("İkon ekle", "Add an icon"), W("Uygulama adı ya da site (ör. WhatsApp, youtube.com):",
-                                                  "App name or website (e.g. WhatsApp, youtube.com):"))
+        from .ui.widgets import is_path
+        copied = QGuiApplication.clipboard().text().strip()     # right after "Copy as path": already filled in
+        name = ask(W("İkon ekle", "Add an icon"), W(
+            "Uygulama adı, site ya da dosya yolu (ör. WhatsApp, youtube.com).\n"
+            "Yol için: dosyaya sağ tıkla, “Yol olarak kopyala”, buraya yapıştır:",
+            "App name, website or file path (e.g. WhatsApp, youtube.com).\n"
+            "For a path: right-click the file, “Copy as path”, paste it here:"),
+            " ".join(copied.splitlines()) if len(copied) < 2000 and is_path(copied) else "")
         if name:
             on_hud(True)
             board.add_app(name)
