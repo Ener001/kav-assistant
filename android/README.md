@@ -20,6 +20,13 @@ On the phone, open Kav in the browser (the QR code from the tray → **Connect p
 app** (downloads `Kav.apk` from your PC; Android asks to allow installing from the browser), then ☰ → **Open in the
 Kav app** to pair it.
 
+## Instead of Google's assistant
+
+"Hey Google" itself belongs to Google and can't be renamed. But the assistant *button* can open Kav: on the phone, Settings →
+Apps → Choose default apps → Digital assistant app → **Kav** (on a Samsung also Settings → Advanced features → Side button →
+Press and hold → Digital assistant). Holding the button then opens Kav, already listening. For hands-free, say "Hey Kav" (☰ →
+This phone → "Listen when the app is closed") and turn "Hey Google" off in the Google app.
+
 ## Build (on the PC)
 
 Needs the Android SDK (Android Studio) and a JDK 17–21 (Gradle 8.13 doesn't run on newer Java):

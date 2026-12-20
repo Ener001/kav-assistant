@@ -8,7 +8,7 @@ import time
 import webbrowser
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
 
 from .. import updater
@@ -35,6 +35,19 @@ class Extras(QObject):
             "Notion, Linear, GitHub… Kav uses them with your sign-in and asks before changing anything"))
         self.apps.aboutToShow.connect(self.fill_apps)
         self.fill_apps()
+        off = nice.submenu(L("İnternetsiz mod", "Offline mode"), "", L(
+            "İnternet yokken bu bilgisayardaki küçük modelle çalışır (Ollama gerekir)",
+            "Without internet it works with a small model on this PC (needs Ollama)"))
+        group = QActionGroup(self)
+        modes = [("auto", L("İnternet gidince kendiliğinden", "By itself when the internet is gone")),
+                 ("always", L("Her zaman (hiçbir şey dışarı gitmez)", "Always (requests stay on this PC)")), ("off", L("Kapalı", "Off"))]
+        saved = settings.value("offline_mode", str((cfg.get("offline") or {}).get("mode", "auto")), type=str)
+        for key, text in modes:
+            a = QAction(text, self, checkable=True, checked=key == saved)
+            a.setActionGroup(group)
+            a.triggered.connect(lambda _=False, k=key: (orch.set_offline_mode(k), settings.setValue("offline_mode", k)))
+            off.addAction(a)
+        orch.set_offline_mode(saved if saved in dict(modes) else "auto")
         self.update_action = QAction(L("Güncellemeleri denetle", "Check for updates"), self,
                                      triggered=lambda: self.update_clicked())
         nice.item(self.update_action, "")

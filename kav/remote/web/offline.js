@@ -105,7 +105,7 @@
   function clearDeferred() { localStorage.removeItem(TASKS); }
 
   const TOOLS = [
-    { type: "web_search_20250305", name: "web_search", max_uses: 3 },
+    { type: "web_search_20250305", name: "web_search", max_uses: 10 },
     { name: "get_location", description: "Where the user is now (phone GPS): coordinates and the address.",
       input_schema: { type: "object", properties: {} } },
     { name: "get_weather", description: "Current weather and the next 3 days. No place = where the user is.",

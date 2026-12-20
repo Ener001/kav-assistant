@@ -173,6 +173,11 @@ class RemoteServer:
                                               "Content-Disposition": 'attachment; filename="Kav.apk"'})
 
     # ---- offline Kav: the phone answers by itself when the PC is off ------
+    def _can_offline(self) -> bool:
+        """Can the phone be set up to answer on its own? (it then offers it)"""
+        import os
+        return bool((self.cfg.remote or {}).get("offline_brain", True) and os.environ.get("ANTHROPIC_API_KEY"))
+
     def _offline_info(self, with_key: bool) -> dict:
         """What the phone needs to answer on its own: the model, a short system prompt with what Kav knows
         about you, and (only when you turn offline mode on, on the phone) the API key."""
@@ -227,7 +232,8 @@ class RemoteServer:
         sender = asyncio.create_task(client.sender())
         hud_task = asyncio.create_task(self._hud_loop(client))
         log.info("phone connected")
-        client.send_event(type="hello", name=self.cfg.assistant_name, state=self.orch.state.value)
+        client.send_event(type="hello", name=self.cfg.assistant_name, state=self.orch.state.value,
+                          offline=self._can_offline())
         client.send_event(type="listen_calls", on=self.listen_calls)
         client.send_event(type="wa_call", **self.relay.state())
         try:

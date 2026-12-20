@@ -226,7 +226,9 @@ class Orchestrator:
         m = self.ctx.extra.get("mission")
         busy = m is not None and m.status in ("running", "waiting", "paused", "starting")
         if busy:
+            from . import unfinished
             q.append(goal)
+            unfinished.keep("night " + goal[:100], "night", goal=goal)
             return len(q) + 1
         self.start_mission(goal, night=True)
         return 1
@@ -463,13 +465,97 @@ class Orchestrator:
             client.send_event(type="reminder", title="Kav", text=f"{text}\n{url}")
         self._speak_note(text)
 
-    def start_mission(self, goal: str, night: bool = False):
+    def start_mission(self, goal: str, night: bool = False, resumed: dict | None = None):
         from .agent import Mission
-        m = Mission(self, goal, night=night)
+        m = Mission(self, goal, night=night, resumed=resumed)
+        if (resumed or {}).get("paused"):
+            m._resume.clear()
         self.mission = m
         self.ctx.extra["mission"] = m
         m.task = asyncio.create_task(m.run())
         return m
+
+    def set_offline_mode(self, mode: str):
+        """auto = the model on this PC when there's no internet, always = only that one, off = never."""
+        self._offline_mode = mode
+        if hasattr(getattr(self, "agent", None), "offline_mode"):
+            self.agent.offline_mode = mode
+
+    def _on_local(self, local: bool):
+        tr = self.lang.stt_language == "tr"
+        self.bus.notify.emit(self.cfg.assistant_name, (
+            "İnternet yok: bu bilgisayardaki modelle devam ediyorum." if tr else "No internet: going on with the model on this PC.")
+            if local else ("Yine Claude ile çalışıyorum." if tr else "Working with Claude again."))
+
+    async def _unfinished_loop(self):
+        """Go on with cut-off work, and do what was kept until the internet is back. Both need Claude."""
+        from . import unfinished
+        from .llm.local import online
+        started = False
+        while True:
+            try:
+                if (not started or unfinished.later()) and getattr(self.agent, "offline_mode", "auto") != "always" \
+                        and await online(5):
+                    if not started:
+                        started = True
+                        self._resume_unfinished()
+                    elif self.state == State.IDLE and not self.player.busy:
+                        tasks = unfinished.later(remove=True)
+                        tr = self.lang.stt_language == "tr"
+                        self._speak_note("İnternet geldi, beklettiğim işleri yapıyorum." if tr else
+                                         "The internet is back; doing what I kept for later.")
+                        self._on_trigger("remote", ("İnternet yokken istediğim, beklettiğin işler:" if tr else
+                                                    "What I asked while there was no internet:") + "\n" +
+                                         "\n".join(f"{i + 1}. {x}" for i, x in enumerate(tasks[:10])), False)
+            except Exception:
+                log.exception("unfinished work")
+            await asyncio.sleep(5 if not started else 45)
+
+    def _resume_unfinished(self):
+        """After a start: go on with what was cut off when Kav closed (unfinished.py)."""
+        from . import unfinished
+        from .tools import background
+        go, tell = unfinished.take()
+        if not go and not tell:
+            return
+        tr, names, turn = self.lang.stt_language == "tr", [], None
+        for e in go:
+            try:
+                if e["kind"] == "research":
+                    background._start(self.ctx, e["task"], e.get("learn_as", ""), bool(e.get("person")), resumed=e)
+                    names.append(e["task"])
+                elif e["kind"] == "mission":
+                    self.start_mission(e["goal"], bool(e.get("night")), resumed=e)
+                    if not e.get("night"):
+                        names.append(e["goal"])
+                elif e["kind"] == "night":
+                    self.queue_night_mission(e["goal"])
+                elif e["kind"] == "turn":
+                    turn = e
+            except Exception:
+                log.exception("couldn't go on with unfinished work")
+        log.info("unfinished work: going on with %d, only mentioning %d", len(go), len(tell))
+        if turn is not None:
+            if time.time() - float(turn.get("started") or 0) < 1800:
+                names.insert(0, turn["text"])
+            else:
+                tell.append(turn)
+                turn = None
+        short = lambda x: " ".join(str(x).split())[:90]                                          # noqa: E731
+        if names:
+            self._speak_note(("Yarım kalan işe kaldığım yerden devam ediyorum: " if tr else
+                              "Going on with what I was doing: ") + "; ".join(short(n) for n in names[:3]))
+        if tell:
+            left = "; ".join(short(e.get("text") or e.get("goal") or e.get("task")) for e in tell[:3])
+            self._phone_context = f"[Cut off when Kav closed and not started again; go on only if I ask: {left}]"
+            self._speak_note((f"Şu iş yarım kalmıştı, istersen devam edeyim: {left}" if tr else
+                              f"This was left unfinished; shall I go on? {left}"))
+        if turn is not None:
+            did = "; ".join(turn.get("did") or []) or "nothing yet"
+            self._resumed_turn = turn
+            self._on_trigger("remote", "[Kav restarted while you were doing this for me. What you had started before that: "
+                             f"{did}. Don't do those again; if you can't tell whether the last one went through, check, and "
+                             f"ask me before sending or buying anything twice. Now finish it.] {turn['text']}", False)
 
     def ask_for_agent(self, m, question: str):
         """The agent needs an answer: say the question and listen (now if Kav is free, else after this turn).
@@ -541,6 +627,8 @@ class Orchestrator:
                              result=f"{m.steps} actions, {m.usage()}")
             q = getattr(self, "_night_queue", [])
             if q:
+                from . import unfinished
+                unfinished.over("night " + q[0][:100])
                 self.start_mission(q.pop(0), night=True)
             return
         tr = self.lang.stt_language == "tr"
@@ -1230,6 +1318,8 @@ class Orchestrator:
         self._call(reset)
 
     def shutdown(self):
+        from . import unfinished
+        unfinished.closing = True                    # what still runs is cut off, not over: it goes on at the next start
         self._call(lambda: self._stop.set())
         if self._thread:
             self._thread.join(timeout=3)
@@ -1264,6 +1354,9 @@ class Orchestrator:
         if hasattr(self.agent, "set_backend"):
             self.agent.on_backend = self.bus.backend_changed.emit   # e.g. switched to API after the Pro limit
             self.agent.set_backend(getattr(self, "_backend", None) or "api")
+        if hasattr(self.agent, "offline_mode"):
+            self.agent.on_local = self._on_local
+            self.agent.offline_mode = getattr(self, "_offline_mode", None) or self.agent.offline_mode
         self.ctx = ToolContext(cfg=cfg, bus=self.bus, audit=self.audit, confirm=self._confirm)
         self.stt = make_stt(cfg, self.lang, self.extra_langs)
         self.ctx.extra["stt"] = self.stt      # tools that transcribe audio (e.g. WhatsApp replies)
@@ -1383,7 +1476,10 @@ class Orchestrator:
         self.set_state(State.IDLE)
         self.speaker.say(self.lang.t("ready"))
         asyncio.get_running_loop().run_in_executor(None, self._error_hint)
+        self._unfinished_task = asyncio.create_task(self._unfinished_loop())
         await self._stop.wait()
+        if hasattr(self.agent, "local"):
+            self.agent.local.stop()
         if self.remote:
             await self.remote.stop()
         if getattr(self, "browser", None):
@@ -2013,7 +2109,7 @@ class Orchestrator:
             elif await self._run_custom_command(text):
                 self._write_history(text, "(voice command from config.yaml)")
             else:
-                answer = await self._ask_llm(text, with_screen or self._mentions_screen(text))
+                answer = await self._kept(text, with_screen or self._mentions_screen(text))
                 self._write_history(text, answer)
             nxt, self._after_turn = getattr(self, "_after_turn", None), None
             if nxt is not None:                       # a mode a tool started (interpreter): runs in this turn
@@ -2064,6 +2160,21 @@ class Orchestrator:
             if not fut.done():
                 self.router.set_mode(AudioRouter.MODE_OFF)
         return audio if reason == "done" else None
+
+    async def _kept(self, text: str, attach_screen: bool):
+        """The turn, remembered while it runs: closing Kav half way doesn't lose the request."""
+        from . import unfinished
+        old = self.__dict__.pop("_resumed_turn", None) or {}
+        if getattr(self, "_guest", False) or (text.startswith("[") and not old):      # Kav's own prompts come again
+            return await self._ask_llm(text, attach_screen)
+        self._turn_kept = {"text": old.get("text") or text, "did": list(old.get("did") or []),
+                           "tries": int(old.get("tries", 0)) + 1, "started": old.get("started") or time.time()}
+        unfinished.keep("turn", "turn", **self._turn_kept)
+        try:
+            return await self._ask_llm(text, attach_screen)
+        finally:
+            self._turn_kept = None
+            unfinished.over("turn")
 
     async def _ask_llm(self, text: str, attach_screen: bool):
         if getattr(self, "_guest", False):
@@ -2122,6 +2233,15 @@ class Orchestrator:
 
         def on_tool_start(name: str, args: dict):
             self.bus.status.emit(self.lang.t("using_tool", tool=name.replace("_", " ")))
+            kept = getattr(self, "_turn_kept", None)
+            if kept is not None:
+                from . import unfinished
+                if name == "restart_kav":                  # this request was the restart itself
+                    self._turn_kept = None
+                    unfinished.over("turn")
+                else:
+                    kept["did"].append(f"{name} {json.dumps(args, ensure_ascii=False, default=str)[:160]}")
+                    unfinished.keep("turn", "turn", did=kept["did"][-20:])
             if not self.player.busy and self.state == State.SPEAKING:
                 self.set_state(State.THINKING)
 

@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import shutil
+import time
 from pathlib import Path
 
 from .. import usage as usage_log
@@ -381,6 +382,10 @@ class SwitchableAgent:
         self.pro = ClaudeCodeAgent(cfg, lang, registry)
         self.backend = "api"
         self.on_backend = on_backend                    # tells the menu when it switched by itself
+        from .local import LocalAgent
+        self.local = LocalAgent(cfg, lang, registry)    # without internet: a small model on this PC
+        self.offline_mode = str((cfg.get("offline") or {}).get("mode", "auto"))       # auto | always | off
+        self.is_local, self.on_local, self._seen_online = False, None, 0.0
 
     def set_backend(self, backend: str):
         if backend in ("pro", "api") and backend != self.backend:
@@ -392,20 +397,71 @@ class SwitchableAgent:
     def reset(self):
         self.api.reset()
         self.pro.reset()
+        self.local.reset()
 
     def set_mode(self, mode: str):
         self.api.set_mode(mode)
         self.pro.set_mode(mode)
+        self.local.set_mode(mode)
 
     def set_model(self, model: str):
         self.api.set_model(model)
         self.pro.set_model(model)
 
+    async def _offline(self) -> bool:
+        from .local import online
+        if self.offline_mode in ("always", "off"):
+            return self.offline_mode == "always"
+        if time.monotonic() - self._seen_online < 20:
+            return False
+        if await online():
+            self._seen_online = time.monotonic()
+            return False
+        return True
+
+    def _switched(self, local: bool):
+        if local != self.is_local:
+            self.is_local = local
+            log.info("answering with: %s", "the model on this PC (no internet)" if local else "Claude again")
+            if self.on_local:
+                self.on_local(local)
+
+    async def _run_local(self, user_content: list, ctx, cb: AgentCallbacks) -> str:
+        from .local import LocalUnavailable
+        self._switched(True)
+        try:
+            return await self.local.run_turn(user_content, ctx, cb)
+        except LocalUnavailable as e:
+            log.warning("no internet and no local model: %s", e)
+            tr = self.lang.stt_language == "tr"
+            msg = ("İnternet yok, bu bilgisayarda da yerel model hazır değil. Ollama'yı kurup bir model indirirsen internetsiz de "
+                   "çalışırım." if tr else "There's no internet and no local model is ready on this PC. With Ollama and a model "
+                                           "installed I can work offline too.")
+            cb.on_text(msg)
+            return msg
+
     async def run_turn(self, user_content: list, ctx, cb: AgentCallbacks) -> str:
+        import anthropic
+        if await self._offline():
+            return await self._run_local(user_content, ctx, cb)
+        self._switched(False)
+        try:
+            return await self._run_online(user_content, ctx, cb)
+        except (anthropic.APIConnectionError, ProUnavailable):       # it went away during the request
+            self._seen_online = 0.0
+            if self.offline_mode != "off" and await self._offline():
+                return await self._run_local(user_content, ctx, cb)
+            raise
+
+    async def _run_online(self, user_content: list, ctx, cb: AgentCallbacks) -> str:
         if self.backend == "pro":
             try:
                 return await self.pro.run_turn(user_content, ctx, cb)
             except ProUnavailable as e:
+                if e.kind == "cli":
+                    self._seen_online = 0.0
+                    if self.offline_mode != "off" and await self._offline():
+                        raise
                 tr = self.lang.stt_language == "tr"
                 why = {"limit": ("Claude Pro kullanım limitin doldu." if tr else "Your Claude Pro usage is used up."),
                        "login": ("Claude Pro girişi gerekiyor (claude auth login)." if tr

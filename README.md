@@ -199,7 +199,7 @@ microphone when the screen locks (the call screen keeps the screen awake).
 - **👂 Hey Kav**: the phone listens for the wake word instead of the PC's microphone (the PC does the
   recognising, so it works as well as at the desk). While Kav is idle only speech is sent, so standing by costs
   little data. Keep the app open: browsers can't listen with the screen off.
-- **Offline mode** (☰ → This phone → Offline mode, while the PC is on): when the PC is off or unreachable, the app
+- **Offline mode** (the phone offers it when it connects; also ☰ → This phone → Offline mode): when the PC is off or unreachable, the app
   still opens (it's kept on the phone) and Kav answers by itself, calling the Claude API straight from the phone
   with the phone's own speech recognition and voice. It can search the web, tell the weather and where you are, and
   set timers (while the app is open). Anything that needs the PC (WhatsApp, files, apps…) is queued; when the PC
@@ -488,6 +488,19 @@ local MCP program can be added too (`services:` in `config.yaml`). Then just ask
 - Apps are only added by you, from the menu or the config: a web page or a message can't connect one.
 - If an app connects but never answers, your antivirus may be the cause: web shields that open HTTPS traffic (AVG, for
   example) can garble MCP answers.
+
+### Without internet
+
+Kav goes on with a small language model on your PC: install [Ollama](https://ollama.com), then `ollama pull qwen3.5:9b` (about
+6 GB; best with a graphics card with 8 GB). It opens apps, finds files, sets timers and alarms, keeps lists and the calendar,
+controls music, windows and settings. It is slower and less clever than Claude, so anything risky is always asked first. What
+needs the internet (web, weather, WhatsApp, e-mail) is kept and done when it's back. Menu → **Offline mode**: by itself / always
+/ off. The spoken voice works offline with Kav's own cloned voice, or a Windows voice in your language if one is installed.
+
+### After a restart
+
+Research tasks, agent missions and a request Kav was still working on are kept in `data/unfinished.json` while they run. If Kav
+closes half way (restart, update, crash), it goes on from its notes at the next start, and doesn't repeat steps it already did.
 
 ### Dashboard
 

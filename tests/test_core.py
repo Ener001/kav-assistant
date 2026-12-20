@@ -85,6 +85,56 @@ class People(unittest.TestCase):
         self.assertFalse(asyncio.run(go(name="John Smith", context="same school in Leeds, 2015")))
 
 
+class Research(unittest.TestCase):
+    """Background research: enough searches, and Claude knows how many it has."""
+
+    def limits(self, config=None, rounds=1, **task):
+        from kav.tools import background
+        sent = []
+
+        class Stream:
+            def __init__(self, **kw):
+                sent.append(kw)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                pass
+
+            async def get_final_message(self):
+                used = types.SimpleNamespace(input_tokens=1, output_tokens=1,
+                                             server_tool_use=types.SimpleNamespace(web_search_requests=4))
+                failed = types.SimpleNamespace(type="web_search_tool_result", content=types.SimpleNamespace(
+                    error_code="max_uses_exceeded"))
+                return types.SimpleNamespace(usage=used, stop_reason="end_turn" if len(sent) >= rounds else "pause_turn", content=[
+                    failed, types.SimpleNamespace(type="text", text="Result\nSPOKEN: Found it.")])
+        fake = types.SimpleNamespace(AsyncAnthropic=lambda: types.SimpleNamespace(
+            messages=types.SimpleNamespace(stream=lambda **kw: Stream(**kw))))
+        background.TASKS["t"] = {"task": "x", "status": "running", "found": [], "since": 0, "tries": 1, **task}
+        self.addCleanup(background.TASKS.clear)
+        with mock.patch.object(background, "anthropic", fake), mock.patch.object(usage, "record"), \
+                mock.patch("kav.unfinished.FILE", Path(tempfile.mkdtemp()) / "u.json"), \
+                self.assertLogs("kav.tools.background", "INFO") as logs:
+            cfg = load_config()
+            cfg["background"].update(config or {})
+            asyncio.run(background._run(types.SimpleNamespace(cfg=cfg, extra={}), "t", "find a flat"))
+        self.assertEqual(len(sent), rounds)
+        self.assertIn("max_uses_exceeded", "".join(logs.output))
+        self.assertEqual(background.TASKS["t"]["summary"], "Found it.")
+        search, fetch = (t.get("max_uses") for t in sent[0]["tools"])
+        if search is None:
+            self.assertIn("no limit", sent[0]["system"])
+            return search, fetch
+        self.assertIn(f"{search} searches and {fetch} page reads", sent[0]["system"])
+        return search, fetch
+
+    def test_limits(self):
+        self.assertEqual(self.limits(), (15, 10))
+        self.assertEqual(self.limits(person=True), (30, 20))
+        self.assertEqual(self.limits({"max_searches": 0}, rounds=12), (None, None))      # goes on until it's finished
+
+
 class Costs(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

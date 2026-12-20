@@ -38,6 +38,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Can be chosen as the phone's assistant: the side / power button held down opens Kav, listening -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- "Open in the Kav app" from the browser: kav://pair?u=...&t=... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

@@ -63,7 +63,7 @@ class ClaudeAgent:
             # quick facts (news, scores, prices, opening hours) answered in the conversation itself;
             # long research still goes to start_background_task
             self.tools = self.tools + [{"type": "web_search_20250305", "name": "web_search",
-                                        "max_uses": int(cfg.llm.get("web_search_max_uses", 3) or 3)}]
+                                        "max_uses": int(cfg.llm.get("web_search_max_uses", 6) or 6)}]
         self.mode = "kav"
         self.model = cfg.llm.model
         self.spent = 0.0                     # estimated $ since start (logged after every request)

@@ -46,8 +46,8 @@ background:                       # long research tasks that run while you keep 
   model: claude-sonnet-5-5        # half of Opus; web pages are most of the cost
   effort: medium
   max_running: 3
-  max_searches: 5
-  max_fetches: 4
+  max_searches: 15                # per task ($0.01 each); learning a topic gets 2x, a person 3x (30 at most); 0 = no limit
+  max_fetches: 10                 # pages read in full, per task; 0 = no limit
   max_page_tokens: 6000           # text kept from each fetched page (a whole page can be 50k+ tokens)
 
 location:
@@ -438,6 +438,14 @@ services:
   #   Work: {url: "https://example.com/mcp", token_env: WORK_TOKEN}       # an access token you put in .env
   #   Files: {command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "C:/Notes"], ask: always}
   #       # a program on this PC; env: {API_KEY: NAME_IN_DOTENV} hands it a key from .env
+
+offline:
+  # Without internet Kav goes on with a small language model on this PC (Ollama, https://ollama.com, with a model such as
+  # `ollama pull qwen3.5:9b`). It handles apps, files, timers, alarms, lists, the calendar, music and settings; risky things
+  # are always asked first. What needs the internet is kept and done when it's back.
+  mode: auto                      # auto = only when there's no internet | always | off
+  model: auto                     # auto = an installed Qwen model, else the first one
+  context: 12288                  # tokens; more needs more video memory
 
 updates:
   check: true                     # ask GitHub once a day if there's a new version; it's only installed when you click

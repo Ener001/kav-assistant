@@ -65,6 +65,14 @@ function toast(text, ms = 3000) {
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.style.display = "none"), ms);
 }
 
+// The name at the top; Kav's own name is written as what it stands for, another name you gave it as it is.
+function brand(name) {
+  const own = !name || name.toLowerCase() === "kav";
+  $("name").textContent = own ? "K.A.V." : name;
+  $("means").textContent = own ? "Knowledge And Vision" : "";
+}
+brand(localStorage.getItem("kav_name"));
+
 function setState(s) {
   state = PALETTE[s] ? s : "idle";
   $("state").textContent = LABEL[state] || state;
@@ -79,7 +87,7 @@ function updateButtons() {
   $("sb").disabled = !connected && !(offline && OFF.canListen());
   $("sb").classList.toggle("on", (connected && inCall && standby) || offWake);
   $("sb").textContent = ((connected && inCall && standby) || offWake) ? "👂 Hey Kav: on" : "👂 Hey Kav";
-  showDeferred();
+  showDeferred(); showSolo();
   if (offline) {                                 // the PC is off: Kav on the phone
     $("call").disabled = false; $("call").textContent = "🎙 Talk"; $("call").classList.remove("hang");
     for (const id of ["talk", "text", "send"]) $(id).disabled = false;
@@ -118,13 +126,49 @@ function updateButtons() {
 }
 
 // ---------------------------------------------------------------- websocket
-function connect() {
+let unreachable = false, canSolo = false, redial = null, left = false;
+let firstDial = true;
+function pageWasSlow() {                          // the saved copy opened after waiting for the PC: it's off, don't wait twice
+  const nav = performance.getEntriesByType("navigation")[0];
+  return !!nav && nav.responseStart > 2500;
+}
+function goSolo() {                               // the PC doesn't answer: Kav on the phone, if that was set up
+  unreachable = true;
+  if (OFF.configured() && !offline) {
+    offline = true; setState("idle");
+    if (localStorage.getItem("kav_wake_solo") === "1") wakeSolo = OFF.wake(true);
+  } else if (!offline) setState("offline");
+  updateButtons();
+}
+// Is the PC there? Asked with a request that can be given up, not with the WebSocket itself: a WebSocket to a PC that's
+// off stays half-open in the browser, also after the page is gone, and then blocks every later one to the same address.
+async function pcAnswers() {
+  const stop = new AbortController();
+  const solo = setTimeout(goSolo, firstDial && pageWasSlow() ? 1000 : 4000);      // the phone takes over meanwhile
+  const end = setTimeout(() => stop.abort(), 10000);
+  probe = stop; firstDial = false;
+  try {
+    const r = await fetch("/static/ping", { signal: stop.signal, cache: "no-store" });      // any answer of Kav's will do
+    return r.status < 500;                        // 502: the PC is on (Tailscale answers), Kav isn't running
+  } catch (_) { return false; }
+  finally { clearTimeout(solo); clearTimeout(end); if (probe === stop) probe = null; }
+}
+let probe = null, dialing = false;
+function again() { clearTimeout(redial); redial = setTimeout(connect, retry); retry = Math.min(retry * 2, 15000); }
+async function connect() {
+  clearTimeout(redial);
   if (!token) { $("pair").style.display = "block"; return; }
+  if (ws || dialing) return;
+  dialing = true;
+  const there = await pcAnswers();
+  dialing = false;
+  if (left) return;
+  if (!there) { goSolo(); again(); return; }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
-    connected = true; retry = 1000;
+    connected = true; unreachable = false; retry = 1000;
     if (offline) { offline = false; OFF.sleep(); setState("idle"); toast("The PC is back — Kav runs on the PC again"); }
     updateButtons();
     if (OFF.configured()) send({ type: "offline_sync" });   // what Kav knows about you, for the next time
@@ -151,15 +195,44 @@ function connect() {
     const keep = standby;
     if (inCall) endCall(false);
     if (keep) localStorage.setItem("kav_standby", "1");     // listen again once the PC is back
-    if (OFF.configured() && !offline) {                       // the PC doesn't answer: Kav on the phone
-      offline = true; setState("idle");
-      if (localStorage.getItem("kav_wake_solo") === "1") wakeSolo = OFF.wake(true);
-    } else if (!offline) setState("offline");
-    updateButtons();
+    goSolo();
     if (wasCall) toast("Call dropped — reconnecting…");
-    setTimeout(connect, retry); retry = Math.min(retry * 2, 15000);
+    again();
   };
 }
+window.addEventListener("pagehide", () => { left = true; clearTimeout(redial); if (probe) probe.abort(); if (ws) { const w = ws; ws = null; connected = false; w.onclose = null; w.close(); } });
+window.addEventListener("pageshow", (e) => { if (e.persisted) { left = false; retry = 1000; connect(); } });      // the browser kept the page
+window.addEventListener("online", () => { if (!ws) { retry = 1000; connect(); } });      // the phone has internet again
+
+// ---------------------------------------------------------------- Kav with the PC off: offered, not hidden in the menu
+const TR = (navigator.language || "").toLowerCase().startsWith("tr");
+function setupSolo() {
+  if (connected) { send({ type: "offline_setup" }); return; }       // the PC hands over its key, after this tap
+  const key = (prompt(TR ? "Bilgisayar kapalı. Anthropic API anahtarını yapıştır (sk-ant-…). Sadece bu telefonda saklanır."
+                         : "The PC is off. Paste your Anthropic API key (sk-ant-…). It's kept on this phone only.") || "").trim();
+  if (!key) return;
+  if (!/^sk-ant-[A-Za-z0-9_\-]{20,}$/.test(key)) { toast(TR ? "Bu bir Anthropic API anahtarına benzemiyor" : "That doesn't look like an Anthropic API key", 4000); return; }
+  OFF.setConfig({ key, name: localStorage.getItem("kav_name") || "Kav", lang: TR ? "tr" : "en",
+                  synced: TR ? "PC bağlanınca" : "when the PC connects" });
+  toast(TR ? "Hazır. Bilgisayar bağlanınca bilgilerin de eşitlenir" : "Ready. It syncs with the PC when that connects", 5000);
+  goSolo();
+}
+function showSolo() {
+  const offer = !!token && !OFF.configured() &&
+    (connected ? canSolo && localStorage.getItem("kav_solo_no") !== "1" : unreachable);
+  $("solo").style.display = offer ? "block" : "none";
+  if (!offer) return;
+  $("soloText").textContent = connected
+    ? (TR ? "Bilgisayar kapalıyken de Kav bu telefonda cevap versin mi? Açarsan API anahtarın bilgisayardan bu telefona kopyalanır."
+          : "Let Kav answer on this phone when the PC is off too? Turning it on copies your API key from the PC to this phone.")
+    : (TR ? "Bilgisayara ulaşılamıyor. Kav'ın telefonda tek başına cevap vermesi için API anahtarını yapıştır ya da bilgisayar açıkken buradan aç."
+          : "The PC can't be reached. To let Kav answer on its own here, paste your API key, or turn this on while the PC is on.");
+  $("soloOn").textContent = connected ? (TR ? "Aç" : "Turn on") : (TR ? "Anahtarı yapıştır" : "Paste the key");
+  $("soloNo").textContent = TR ? "Şimdi değil" : "Not now";
+  $("soloNo").style.display = connected ? "" : "none";
+}
+$("soloOn").onclick = setupSolo;
+$("soloNo").onclick = () => { localStorage.setItem("kav_solo_no", "1"); showSolo(); };
 
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 
@@ -252,7 +325,9 @@ function onEvent(ev) {
   switch (ev.type) {
     case "locate": locateNow(); break;
     case "offline_config":
-      if (OFF.setConfig(ev) && ev.key) toast("Offline mode is ready: Kav answers on the phone when the PC is off", 5000);
+      if (OFF.setConfig(ev) && ev.key) toast(TR ? "Hazır: bilgisayar kapalıyken Kav bu telefonda cevap verir"
+                                                : "Offline mode is ready: Kav answers on the phone when the PC is off", 5000);
+      showSolo();
       if ($("sheet").classList.contains("open")) renderMenu(lastMenu);
       break;
     case "offline_error": toast(ev.text, 6000); break;
@@ -266,8 +341,9 @@ function onEvent(ev) {
     case "video": if (!ev.on && camVideo) setCamera(false, camHands); break;
     case "ring": ringPhone(!!ev.alarm); break;
     case "ring_stop": if (stopRing) stopRing(); break;
-    case "hello": $("name").textContent = ev.name || "Kav"; document.title = ev.name || "Kav";
-      if (ev.name) localStorage.setItem("kav_name", ev.name); setState(ev.state); break;
+    case "hello": brand(ev.name); document.title = ev.name || "Kav";
+      if (ev.name) localStorage.setItem("kav_name", ev.name); setState(ev.state);
+      canSolo = !!ev.offline; showSolo(); break;
     case "state": setState(ev.value); break;
     case "transcript": $("you").textContent = !ev.text ? "" : ev.text.length > 170 ? `“${ev.text.slice(0, 170)}…”` : `“${ev.text}”`; break;
     case "response": $("answer").innerHTML = markdown(ev.text || ""); $("log").scrollTop = 1e9; break;
@@ -752,20 +828,9 @@ function phoneItems(box) {                       // offline mode lives on the ph
                    "without it, you paste your own key here (it stays on this phone).";
   b.innerHTML = `<span class="ic">☁</span><span class="tx">Offline mode<span class="tip">${tip}</span></span><span class="sw"></span>`;
   b.onclick = () => {
-    if (on) { if (confirm("Turn offline mode off and remove the API key from this phone?")) { OFF.clear(); toast("Offline mode off"); renderMenu(lastMenu); } return; }
-    if (!connected) {                              // the PC is off: paste the key yourself, it stays on this phone
-      const tr = (navigator.language || "").startsWith("tr");
-      const key = (prompt(tr ? "Bilgisayar kapalı. Anthropic API anahtarını yapıştır (sk-ant-…). Sadece bu telefonda saklanır."
-                             : "The PC is off. Paste your Anthropic API key (sk-ant-…). It's kept on this phone only.") || "").trim();
-      if (!key) return;
-      if (!/^sk-ant-[A-Za-z0-9_\-]{20,}$/.test(key)) { toast(tr ? "Bu bir Anthropic API anahtarına benzemiyor" : "That doesn't look like an Anthropic API key", 4000); return; }
-      OFF.setConfig({ key, name: localStorage.getItem("kav_name") || "Kav", lang: tr ? "tr" : "en",
-                      synced: tr ? "PC bağlanınca" : "when the PC connects" });
-      toast(tr ? "Offline mod açık: bilgisayar bağlanınca bilgilerin de eşitlenir" : "Offline mode is on; it syncs with the PC when it connects", 5000);
-      renderMenu(lastMenu); updateButtons();
-      return;
-    }
-    send({ type: "offline_setup" });
+    if (on) { if (confirm("Turn offline mode off and remove the API key from this phone?")) { OFF.clear(); localStorage.setItem("kav_solo_no", "1");
+      if (offline) { offline = false; OFF.sleep(); setState("offline"); } toast("Offline mode off"); renderMenu(lastMenu); updateButtons(); } return; }
+    setupSolo(); renderMenu(lastMenu);
   };
   box.appendChild(b);
   const item = (icon, label, tip, onclick, on) => {
@@ -848,4 +913,12 @@ if (window.KavNative && token) window.KavNative.pair(location.origin, token);   
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.remove("open"); };
 
+// Opened with the phone's assistant button (the Android app): listen as soon as Kav is there, on the PC or on the phone.
+window.KavAssist = async () => {
+  for (let i = 0; i < 80 && !connected && !offline; i++) await new Promise((r) => setTimeout(r, 100));
+  if (offline) return OFF.listen();
+  if (!connected) return;
+  if (!inCall || standby) await startCall(false);
+  else send({ type: "talk" });
+};
 setState("offline"); updateButtons(); connect();

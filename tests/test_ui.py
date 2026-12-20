@@ -126,7 +126,7 @@ class Menu(unittest.TestCase):
         store.clear()
         self.addCleanup(store.clear)
         cfg = types.SimpleNamespace(assistant_name="Kav", get=lambda _k: {"check": False})
-        orch = types.SimpleNamespace(services=types.SimpleNamespace(all={}), loop=None)
+        orch = types.SimpleNamespace(services=types.SimpleNamespace(all={}), loop=None, set_offline_mode=lambda m: None)
         e = Extras(KavMenu("Kav"), orch, bus, cfg, store, lambda: None, False)
         texts = [a.text() for a in e.apps.actions()]
         self.assertIn("Connect Notion…", texts)

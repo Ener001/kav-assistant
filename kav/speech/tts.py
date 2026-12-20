@@ -29,6 +29,27 @@ class PerLanguageTTS:
         return getattr(engine, "chars_per_s", 30.0)
 
 
+def windows_voice(text: str, language: str) -> np.ndarray:
+    """Windows' own voice, for when there's no internet (blocking). A voice in that language if one is installed."""
+    import pythoncom
+    import win32com.client
+    pythoncom.CoInitialize()
+    try:
+        v, mem = win32com.client.Dispatch("SAPI.SpVoice"), win32com.client.Dispatch("SAPI.SpMemoryStream")
+        want = {"tr": "41F", "en": "409"}.get(language[:2], "")
+        hits = [x for x in v.GetVoices() if want and want in (x.GetAttribute("Language") or "").upper().split(";")]
+        if want and not hits:
+            raise RuntimeError(f"no Windows voice for {language[:2]}")
+        if hits:
+            v.Voice = hits[0]
+        mem.Format.Type = 26                                # 24 kHz, 16 bit, mono
+        v.AudioOutputStream = mem
+        v.Speak(text)
+        return np.frombuffer(bytes(mem.GetData()), np.int16).copy()
+    finally:
+        pythoncom.CoUninitialize()
+
+
 class EdgeTTS:
     """Microsoft Edge neural voices: free, natural, needs internet. `edge-tts --list-voices` lists them."""
 
@@ -36,13 +57,24 @@ class EdgeTTS:
         self.voice, self.rate = voice, rate
 
     async def synthesize(self, text: str) -> np.ndarray:
+        import asyncio
         import edge_tts
         import miniaudio
 
-        mp3 = bytearray()
-        async for chunk in edge_tts.Communicate(text, self.voice, rate=self.rate).stream():
-            if chunk["type"] == "audio":
-                mp3 += chunk["data"]
+        for attempt in (1, 2):                       # Edge drops the connection now and then: one retry
+            try:
+                mp3 = bytearray()
+                async for chunk in edge_tts.Communicate(text, self.voice, rate=self.rate).stream():
+                    if chunk["type"] == "audio":
+                        mp3 += chunk["data"]
+                break
+            except Exception as e:
+                if attempt == 2:
+                    try:                                 # no internet: Windows' own voice, if it speaks this language
+                        return await asyncio.to_thread(windows_voice, text, self.voice)
+                    except Exception:
+                        raise e from None
+                await asyncio.sleep(0.5)
         if not mp3:
             return np.zeros(0, np.int16)
         decoded = miniaudio.decode(bytes(mp3), output_format=miniaudio.SampleFormat.SIGNED16,

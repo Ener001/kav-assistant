@@ -103,7 +103,7 @@ class ToolRegistry:
             return f"INVALID_ARGUMENTS: {err}. Received: {json.dumps(args)[:500]}", True
 
         decision = tool.risk(args, ctx) if callable(tool.risk) else ("confirm" if tool.risk == "confirm" else "allow")
-        if decision == "confirm" and (ctx.cfg.safety.get("never_ask", False) or ctx.extra.get("mode") == "private"):
+        if decision == "confirm" and not ctx.extra.get("careful") and (ctx.cfg.safety.get("never_ask", False) or ctx.extra.get("mode") == "private"):
             decision = "allow"           # safety.never_ask: just do it (blocked actions still never run)
         if decision == "block":
             ctx.audit.write(tool=name, args=args, decision="blocked")

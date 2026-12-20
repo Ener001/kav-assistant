@@ -25,7 +25,9 @@ import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -37,6 +39,7 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -62,6 +65,7 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.parseColor("#05070d"));
         getWindow().setNavigationBarColor(Color.parseColor("#05070d"));
         handlePairIntent(getIntent());
+        assist = saved == null && isAssist(getIntent());
         askPermissions();
         tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
@@ -76,6 +80,17 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (handlePairIntent(intent)) { loaded = false; show(); }
+        if (isAssist(intent)) {                  // the page is there: listen now; else when it has loaded
+            assist = true;
+            if (loaded && shown) startListening();
+        }
+    }
+
+    private boolean assist;                   // opened with the assistant button: listen right away
+    private static boolean isAssist(Intent i) { return i != null && Intent.ACTION_ASSIST.equals(i.getAction()); }
+    private void startListening() {
+        assist = false;
+        if (web != null) web.evaluateJavascript("window.KavAssist && KavAssist()", null);
     }
 
     /** kav://pair?u=https://pc.tailnet.ts.net&t=TOKEN (the "Open in the Kav app" button in the browser) */
@@ -102,8 +117,39 @@ public class MainActivity extends Activity {
         }
         setContentView(web);
         if (!loaded) {
+            builtIn = shown = false;
             web.loadUrl(url + "/#token=" + token);
             loaded = true;
+            web.removeCallbacks(tooSlow);
+            web.postDelayed(tooSlow, 7000);
+        }
+    }
+
+    // The PC is off: the page comes from the copy inside the app (assets/web), under the same address, so the pairing
+    // and the offline settings kept by the page are still there.
+    private volatile boolean builtIn;
+    private boolean shown;                    // the page got as far as showing something
+    private final Runnable tooSlow = () -> { if (!shown) useBuiltIn(); };
+
+    private void useBuiltIn() {
+        if (web == null || !loaded || builtIn) return;
+        builtIn = true;
+        SharedPreferences p = KavService.Prefs.of(this);
+        web.stopLoading();
+        web.loadUrl(p.getString("url", "") + "/?app#token=" + p.getString("token", ""));
+    }
+
+    private WebResourceResponse fromApp(Uri u) {
+        String path = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
+        String file = path.equals("/") ? "index.html" : path.equals("/manifest.webmanifest") ? "manifest.webmanifest"
+                : path.startsWith("/static/") ? path.substring(8) : "";
+        if (!file.matches("[a-z0-9_-]+\\.[a-z]+")) return null;
+        String type = file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "text/javascript"
+                : file.endsWith(".svg") ? "image/svg+xml" : "application/json";
+        try {
+            return new WebResourceResponse(type, "utf-8", getAssets().open("web/" + file));
+        } catch (IOException e) {
+            return null;
         }
     }
 
@@ -166,6 +212,35 @@ public class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString() + " KavApp/1");
         w.addJavascriptInterface(new Bridge(), "KavNative");
         w.setWebViewClient(new WebViewClient() {
+            private boolean page(WebResourceRequest req) {
+                Uri home = Uri.parse(KavService.Prefs.of(MainActivity.this).getString("url", "")), u = req.getUrl();
+                return u.getScheme() != null && u.getScheme().equals(home.getScheme()) && u.getAuthority() != null
+                        && u.getAuthority().equals(home.getAuthority());
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                return builtIn && "GET".equals(req.getMethod()) && page(req) ? fromApp(req.getUrl()) : null;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (assist && !"about:blank".equals(url)) startListening();
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String url) { if (!"about:blank".equals(url)) shown = true; }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (req.isForMainFrame() && page(req)) useBuiltIn();
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse res) {
+                if (req.isForMainFrame() && page(req) && res.getStatusCode() >= 500) useBuiltIn();    // the PC is on, Kav isn't
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
@@ -259,6 +334,7 @@ public class MainActivity extends Activity {
         stopListening();
         if (tts != null) tts.stop();
         if (web != null) {                     // close the page's connection: the PC takes one phone at a time
+            web.removeCallbacks(tooSlow);
             web.loadUrl("about:blank");
             loaded = false;
         }

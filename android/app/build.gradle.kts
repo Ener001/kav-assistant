@@ -10,15 +10,23 @@ android {
         applicationId = "app.kav"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.2"
     }
     buildTypes {
         release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
     }
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("webassets"))     // see copyWeb
     lint { checkReleaseBuilds = false }      // lint needs extra downloads; the code is checked by javac
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// The call screen is kept inside the app too, so it opens when the PC is off.
+val copyWeb = tasks.register<Sync>("copyWeb") {
+    from(rootProject.file("../kav/remote/web"))
+    into(layout.buildDirectory.dir("webassets/web"))
+}
+tasks.named("preBuild") { dependsOn(copyWeb) }
