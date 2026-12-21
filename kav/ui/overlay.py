@@ -1,4 +1,8 @@
-"""Click-through, always-on-top overlay that draws the model's highlight boxes on the real screen."""
+"""Click-through, always-on-top overlay that draws the model's highlight boxes on the real screen.
+
+The boxes point at something that was on the screen: when what's under them changes (scrolled, another page, another
+window), they go away instead of pointing at the wrong thing. The overlay is left out of screen captures, so comparing
+captures of that area sees only what's underneath."""
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, QTimer
@@ -49,6 +53,42 @@ class _ScreenOverlay(QWidget):
         p.end()
 
 
+CHANGED = 0.06            # this share of the area looks different: the screen changed under the boxes
+
+
+def _area(regions: list[dict]) -> dict | None:
+    """The physical-pixel area around all boxes (a margin, so scrolling past them counts too)."""
+    if not regions:
+        return None
+    m = 40
+    x1, y1 = min(r["x"] for r in regions) - m, min(r["y"] for r in regions) - m
+    x2, y2 = max(r["x"] + r["w"] for r in regions) + m, max(r["y"] + r["h"] for r in regions) + m
+    return {"left": int(x1), "top": int(y1), "width": max(1, int(x2 - x1)), "height": max(1, int(y2 - y1))}
+
+
+def _look(area: dict):
+    """A small grey picture of the area, without Kav's own overlays."""
+    import mss
+    import numpy as np
+    with mss.mss() as s:
+        v = s.monitors[0]                                  # keep it on the screens
+        left, top = max(area["left"], v["left"]), max(area["top"], v["top"])
+        right = min(area["left"] + area["width"], v["left"] + v["width"])
+        bottom = min(area["top"] + area["height"], v["top"] + v["height"])
+        if right - left < 8 or bottom - top < 8:
+            return None
+        img = np.asarray(s.grab({"left": left, "top": top, "width": right - left, "height": bottom - top}))
+    grey = img[:, :, :3].mean(axis=2)
+    step = max(1, max(grey.shape) // 160)                 # ~160 px across is plenty, and quick
+    return grey[::step, ::step].astype(np.int16)
+
+
+def changed(before, now) -> bool:
+    if before is None or now is None or before.shape != now.shape:
+        return before is not None or now is not None
+    return float((abs(now - before) > 24).mean()) > CHANGED
+
+
 class AnnotationManager:
     def __init__(self, seconds: int = 45):
         self.seconds = seconds
@@ -56,6 +96,10 @@ class AnnotationManager:
         self.timer = QTimer()
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.clear)
+        self.watch = QTimer(interval=350)
+        self.watch.timeout.connect(self._check)
+        self.area = self.before = None
+        self.window = 0
 
     def show(self, regions: list[dict]):
         self.clear()
@@ -75,8 +119,31 @@ class AnnotationManager:
             ov.show()
             ov.update()
         self.timer.start(self.seconds * 1000)
+        self.area, self.before, self.window = _area(regions), None, screen_mod.foreground_window()
+        QTimer.singleShot(250, self._start_watch)           # the picture underneath, once the boxes are up
+
+    def _start_watch(self):
+        if self.area is None:
+            return
+        try:
+            self.before = _look(self.area)
+        except Exception:
+            self.area = None                                 # can't look: the time limit still clears them
+            return
+        self.watch.start()
+
+    def _check(self):
+        window = screen_mod.foreground_window()               # 0 = one of Kav's own windows: that doesn't count
+        try:
+            moved = bool(window and self.window and window != self.window) or changed(self.before, _look(self.area))
+        except Exception:
+            moved = False
+        if moved:
+            self.clear()
 
     def clear(self):
+        self.watch.stop()
+        self.area = None
         for ov in self.overlays.values():
             ov.boxes.clear()
             ov.hide()
