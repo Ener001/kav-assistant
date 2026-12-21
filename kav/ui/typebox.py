@@ -1,23 +1,78 @@
 """A small always-on-top box for typing commands to Kav instead of speaking them.
 
 Shown/hidden from the tray menu ("Type a command") or the type hotkey (default Ctrl+Alt+T).
-Enter sends, Esc hides, ↑/↓ walk through what you typed before. Right-click opens Kav's menu (with text selected: cut /
+Enter sends, Shift+Enter starts a new line, Esc hides, ↑/↓ walk through what you typed before. It grows with the text, and
+there's no length limit: a whole document can be pasted. Right-click opens Kav's menu (with text selected: cut /
 copy / paste as usual). Drag it by its edge; it stays where you put it, also after a restart.
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QSettings, Qt, Signal
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QWidget
+from PySide6.QtGui import QGuiApplication, QTextCursor
+from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QPushButton, QWidget
+
+MAX_LINES = 8                      # taller than this it scrolls
 
 STYLE = """
 QWidget#typebox { background: rgba(10, 14, 24, 235); border: 1px solid rgba(35, 213, 255, 0.45);
                   border-radius: 14px; }
-QLineEdit { background: transparent; border: 0; color: #e6edf7; font-size: 15px; padding: 6px 4px; }
+QPlainTextEdit { background: transparent; border: 0; color: #e6edf7; font-size: 15px; padding: 2px 0; }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: #24314f; border-radius: 4px; min-height: 24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QPushButton { background: #1a2338; color: #e6edf7; border: 0; border-radius: 9px; padding: 6px 12px; font-size: 13px; }
 QPushButton:hover { background: #24314f; }
 QPushButton#hide { background: transparent; color: #8794ad; padding: 6px 6px; }
 """
+
+
+class _Edit(QPlainTextEdit):
+    """Like a one-line field, but it takes any amount of text and grows. Enter = submitted."""
+    submitted = Signal()
+    escaped = Signal()
+    walked = Signal(int)                   # up / down past the first / last line: earlier or later commands
+
+    def __init__(self, placeholder: str):
+        super().__init__()
+        self.setPlaceholderText(placeholder)
+        self.setTabChangesFocus(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(4)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str):
+        self.setPlainText(text)
+        self.moveCursor(QTextCursor.End)
+
+    def hasSelectedText(self) -> bool:
+        return self.textCursor().hasSelection()
+
+    def wanted_height(self) -> int:
+        doc = self.document()
+        lines = max(1, int(doc.size().height()))                              # wrapped lines count too
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if lines > MAX_LINES else Qt.ScrollBarAlwaysOff)
+        line = float(self.fontMetrics().lineSpacing())
+        text, block = 0.0, doc.begin()
+        while block.isValid() and text < MAX_LINES * line:                    # as drawn: some letters make a line taller
+            text += doc.documentLayout().blockBoundingRect(block).height()
+            block = block.next()
+        return int(min(max(text, line), MAX_LINES * line) + 2 * doc.documentMargin()) + 8
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key_Return, Qt.Key_Enter) and not e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
+            self.submitted.emit()
+        elif k == Qt.Key_Escape:
+            self.escaped.emit()
+        elif k in (Qt.Key_Up, Qt.Key_Down) and not e.modifiers():
+            before = self.textCursor().position()
+            super().keyPressEvent(e)
+            if self.textCursor().position() == before or not self.toPlainText():
+                self.walked.emit(-1 if k == Qt.Key_Up else 1)
+        else:
+            super().keyPressEvent(e)
 
 
 class TypeBox(QWidget):
@@ -38,8 +93,10 @@ class TypeBox(QWidget):
         self._moved = False
 
         name = getattr(getattr(orchestrator, "cfg", None), "assistant_name", "Kav")
-        self.edit = QLineEdit(placeholderText=placeholder or f"Type a command for {name}…  (Enter = send, Esc = hide)")
-        self.edit.returnPressed.connect(self._send)
+        self.edit = _Edit(placeholder or f"Type a command for {name}…  (Enter = send, Esc = hide)")
+        self.edit.submitted.connect(self._send)
+        self.edit.escaped.connect(self.hide)
+        self.edit.walked.connect(self._walk)
         send = QPushButton("Send")
         send.clicked.connect(self._send)
         hide = QPushButton("✕", objectName="hide", toolTip="Hide (Esc)")
@@ -47,12 +104,31 @@ class TypeBox(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 6, 8, 6)
         lay.addWidget(self.edit, 1)
-        lay.addWidget(send)
-        lay.addWidget(hide)
+        lay.addWidget(send, 0, Qt.AlignBottom)
+        lay.addWidget(hide, 0, Qt.AlignBottom)
+        self.edit.ensurePolished()                       # the style sheet's font, before measuring
+        self._fit()
+        self.edit.document().documentLayout().documentSizeChanged.connect(lambda _s: self._grow())
+        self._one_line = self.height()
         self.store = QSettings("Kav", "Kav")
         self._placed = self._restore_place()
         self.edit.setContextMenuPolicy(Qt.CustomContextMenu)
         self.edit.customContextMenuRequested.connect(self._edit_menu)
+
+    def _fit(self):
+        self.edit.setFixedHeight(self.edit.wanted_height())
+        m = self.layout().contentsMargins()
+        rows = [self.layout().itemAt(i).widget() for i in range(self.layout().count())]
+        self.setFixedHeight(max(w.height() if w is self.edit else w.sizeHint().height() for w in rows) + m.top() + m.bottom())
+
+    def _grow(self):
+        """As tall as the text needs; the lower edge stays where it is, so it doesn't grow off the screen."""
+        if self.edit.wanted_height() == self.edit.height():
+            return
+        bottom = self.y() + self.height()
+        self._fit()
+        g = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        self.move(self.x(), max(g.top(), bottom - self.height()))
 
     def _edit_menu(self, pos: QPoint):
         at = self.edit.mapToGlobal(pos)
@@ -124,13 +200,14 @@ class TypeBox(QWidget):
         self.edit.clear()
         self.orch.trigger("typed", text)
 
-    def keyPressEvent(self, e):
-        k = e.key()
-        if k == Qt.Key_Escape:
-            self.hide()
-        elif k in (Qt.Key_Up, Qt.Key_Down) and self._history:
-            self._hist_i = max(0, min(len(self._history), self._hist_i + (-1 if k == Qt.Key_Up else 1)))
+    def _walk(self, step: int):
+        if self._history:
+            self._hist_i = max(0, min(len(self._history), self._hist_i + step))
             self.edit.setText(self._history[self._hist_i] if self._hist_i < len(self._history) else "")
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.hide()
         else:
             super().keyPressEvent(e)
 
@@ -148,4 +225,4 @@ class TypeBox(QWidget):
         self._drag = None
         if self._moved:
             self._moved = False
-            self.store.setValue("typebox_pos", f"{self.x()},{self.y()}")
+            self.store.setValue("typebox_pos", f"{self.x()},{self.y() + self.height() - self._one_line}")      # where the one-line box goes

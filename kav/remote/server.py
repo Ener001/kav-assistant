@@ -331,7 +331,7 @@ class RemoteServer:
         elif t == "wa_end":
             self.relay.end_call()
         elif t == "text" and str(m.get("text", "")).strip():
-            o._on_trigger("remote", str(m["text"]).strip()[:4000], bool(m.get("with_screen", False)))
+            o._on_trigger("remote", str(m["text"]).strip()[:500_000], bool(m.get("with_screen", False)))
         elif t == "listen_calls":
             self.listen_calls = bool(m.get("on"))
             log.info("hear WhatsApp calls on the phone: %s", self.listen_calls)

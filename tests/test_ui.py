@@ -59,6 +59,40 @@ class CommandBox(unittest.TestCase):
             self.assertFalse(typebox.TypeBox(types.SimpleNamespace(trigger=lambda *_a: None))._placed)
 
 
+    def test_any_length_and_lines(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        from kav.ui import typebox
+        sent = []
+        store = QSettings("KavTests", "typebox2")
+        store.clear()
+        self.addCleanup(store.clear)
+        with mock.patch.object(typebox, "QSettings", lambda *_a: store):
+            box = typebox.TypeBox(types.SimpleNamespace(trigger=lambda *a: sent.append(a)))
+        box.open()
+        key = lambda k, m=Qt.NoModifier, t="": app.sendEvent(box.edit, QKeyEvent(QEvent.KeyPress, k, m, t))      # noqa: E731
+        long = "\n".join(f"line {i} " + "x" * 90 for i in range(3000))                                        # ~300,000 characters
+        small = box.height()
+        box.edit.insertPlainText(long)
+        self.assertGreater(box.height(), small)
+        self.assertLess(box.height(), 400)                                                                     # then it scrolls
+        key(Qt.Key_Return)
+        self.assertEqual(sent, [("typed", long)])
+        self.assertEqual((box.edit.text(), box.height()), ("", small))
+        box.edit.insertPlainText("one")
+        key(Qt.Key_Return, Qt.ShiftModifier, "\r")
+        box.edit.insertPlainText("two")
+        key(Qt.Key_Return)
+        self.assertEqual(sent[-1], ("typed", "one\ntwo"))
+        key(Qt.Key_Up)
+        self.assertEqual(box.edit.text(), "one\ntwo")
+        key(Qt.Key_Up), key(Qt.Key_Up)
+        self.assertEqual(box.edit.text(), long)
+        key(Qt.Key_Escape)
+        self.assertFalse(box.isVisible())
+
+
 class Apps(unittest.TestCase):
     def test_the_installed_app_wins_over_its_website(self):
         found = [{"Name": "Music", "AppID": "Chrome._crx_abc"}, {"Name": "music", "AppID": "C:\\Music\\Music.exe"},
