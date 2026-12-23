@@ -19,7 +19,6 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
-LicenseFile={#Source}\LICENSE
 OutputDir=..\dist
 OutputBaseFilename=KavSetup
 Compression=lzma2
@@ -48,6 +47,8 @@ tr.Failed=Kav'ın dosyaları kopyalandı ama Python paketleri kurulamadı. İnte
 Name: "startup"; Description: "{cm:Startup}"; Flags: unchecked
 
 [InstallDelete]
+; versions up to December 2026 came with an MIT license file
+Type: files; Name: "{app}\LICENSE"
 ; old code that a newer version no longer has (never config, data or logs)
 Type: filesandordirs; Name: "{app}\kav"
 
@@ -58,7 +59,6 @@ Source: "{#Source}\packaging\setup.ps1"; DestDir: "{app}\packaging"; Flags: igno
 Source: "{#Source}\Kav.pyw"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Source}\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Source}\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Source}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Source}\.env.example"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PythonSetup}"; DestDir: "{tmp}"; DestName: "python-setup.exe"; Flags: deleteafterinstall
 

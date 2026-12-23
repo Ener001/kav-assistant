@@ -631,5 +631,6 @@ from the next conversation on. At startup it tells you when new errors were logg
 
 ## License
 
-[MIT](LICENSE). The optional cloned voice uses the XTTS-v2 model, which has its own license (Coqui CPML) and is for
+All rights reserved. You can read the code here, but you may not copy, change, share or sell it without my
+permission. Versions published before 23 December 2026 were under the MIT License. The optional cloned voice uses the XTTS-v2 model, which has its own license (Coqui CPML) and is for
 non-commercial use only; the model isn't part of this repository.
